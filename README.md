@@ -1,56 +1,71 @@
-# ternary — from-scratch 1.58-bit LLM inference in C + AVX2
+# ternary — 1.58-bit LLM inference from scratch (C + AVX2, no GPU)
 
-No PyTorch. No ggml. No BLAS. No GPU. A small, auditable BitNet b1.58
-inference engine for I2_S GGUF weights: ternary `{-1, 0, +1}` weights packed
-as 2 bits, AVX2 decode.
+No PyTorch. No ggml. No BLAS. No GPU.  
+A small, auditable BitNet b1.58 inference engine for **I2_S GGUF**: ternary weights `{-1, 0, +1}` packed as 2 bits, decoded in AVX2, run on a laptop CPU.
 
-## What works
+> Measured on i7-9750H (6C, macOS, AVX2+F16C, OMP=6), model `microsoft/bitnet-b1.58-2B-4T-gguf` (I2_S, 1,187,801,280 B):  
+> **13.59 tok/s decode**, **1.178 GB/token total read**, **16.01 GB/s effective**, **~84% of 18–21 GB/s DRAM wall**.
 
-- GGUF v3 parser for BitNet I2_S (`type 36`), F16, F32.
-- I2_S layout (confirmed on real model bytes): 128 weights / 32-byte block;
-  byte `gp` holds `[gp, gp+32, gp+64, gp+96]` in bits `[7:6,5:4,3:2,1:0]`;
-  code `0,1,2 -> -1,0,+1`; `f32` scale at `n/4`; 32B tail.
-- AVX2 ternary GEMV (`maddubs` bit-planes, `sum(code*x)-sum(x)` correction).
-- F16 LM head GEMV (F16C).
-- BitNet b1.58 2B forward: RMSNorm, RoPE (θ=500k), GQA 20/5, ReLU² FFN
-  (`relu2(gate)*up`, `ffn_sub_norm`, `down`), attn/ffn sub-norms, tied
-  embeddings.
-- Greedy decode produces coherent output.
+![roofline](assets/roofline.png)
 
-## Model
+## What this is
 
-`microsoft/bitnet-b1.58-2B-4T-gguf` (`ggml-model-i2_s.gguf`, 1,187,801,280 B).
-Not included; download separately into `ternary/models/`.
+- **GGUF v3 parser** for BitNet I2_S (`type 36`), F16, F32.
+- **I2_S layout** (confirmed on real model bytes): 128 weights / 32-byte block; byte `gp` holds `[gp, gp+32, gp+64, gp+96]` in bits `[7:6,5:4,3:2,1:0]`; code `0,1,2 -> -1,0,+1`; `f32` scale at `n/4`; 32B tail.
+- **AVX2 ternary GEMV**: `maddubs` bit-planes, `sum(code*x)-sum(x)` correction. No weight multiply.
+- **F16 LM head GEMV** (F16C).
+- **BitNet b1.58 2B forward in C**: RMSNorm, RoPE (θ=500k), GQA 20/5, ReLU² FFN (`relu2(gate)*up`, `ffn_sub_norm`, `down`), attn/ffn sub-norms, tied embeddings.
+- **Greedy generation** with C argmax loop.
 
-## Quick check
-
-```bash
-clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -Xpreprocessor -fopenmp -lomp -o kernels/libi2s.so kernels/i2s_gemv.c kernels/forward.c
-/usr/local/bin/python3 check_i2s.py
-/usr/local/bin/python3 generate.py --model models/bitnet-b1.58-2B-4T-i2_s.gguf --prompt "The capital of France is" --n 16
-/usr/local/bin/python3 bench.py --model models/bitnet-b1.58-2B-4T-i2_s.gguf --n 32
-```
-
-## Measured (i7-9750H, 6C, macOS, AVX2+F16C)
+## Measured
 
 | metric | value |
 |---|---:|
-| model | BitNet b1.58 2B I2_S |
-| I2_S weight bytes | 0.521 GB |
-| decode | 13.6 tok/s (32 tok, greedy, OMP=6) |
-| effective I2S BW | ~7.1 GB/s |
-| kernel check | corr 1.000000 on real tensors |
+| model | BitNet b1.58 2B I2_S (`ggml-model-i2_s.gguf`) |
+| machine | i7-9750H, 6C/12T, macOS, AVX2+F16C |
+| I2S weight bytes | 0.521 GB |
+| F16 LM head read | 0.656 GB/token |
+| total read/token | 1.178 GB |
+| decode | 13.59 tok/s (32 tok, greedy, OMP=6) |
+| I2S-only effective BW | 7.08 GB/s |
+| total effective BW | 16.01 GB/s |
+| DRAM ceiling (laptop) | ~18–21 GB/s |
 
-Honest note: LM head is F16 128256×2560 (~0.66 GB read/token). Total read/token
-is well above I2S-only; effective total BW is higher than the I2S-only figure.
-Total read/token incl. F16 LM head is ~1.18 GB; ~16.0 GB/s total effective (near 18-21 GB/s DRAM ceiling). No bitnet.cpp 32/32 parity run yet in this environment (disk constrained).
+Honest notes: total read/token includes the F16 LM head. No bitnet.cpp 32/32 parity run yet in this environment (disk constrained). Regression token-ID check passes for fixed prompts.
+
+## Quick start
+
+```bash
+# compile
+clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -Xpreprocessor -fopenmp -lomp \
+  -o kernels/libi2s.so kernels/i2s_gemv.c kernels/forward.c
+
+# download model (not included)
+mkdir -p models
+# place ggml-model-i2_s.gguf from microsoft/bitnet-b1.58-2B-4T-gguf into models/
+
+# checks
+OMP_NUM_THREADS=6 /usr/local/bin/python3 check_i2s.py
+OMP_NUM_THREADS=6 /usr/local/bin/python3 check_parity.py
+
+# demo / bench
+OMP_NUM_THREADS=6 /usr/local/bin/python3 demo.py models/bitnet-b1.58-2B-4T-i2_s.gguf "The capital of France is" 32
+OMP_NUM_THREADS=6 /usr/local/bin/python3 bench.py --model models/bitnet-b1.58-2B-4T-i2_s.gguf --n 32
+```
 
 ## Files
 
 - `gguf.py` — GGUF parser + I2_S dequant
 - `kernels/i2s_gemv.c` — AVX2 ternary GEMV, F16 LM head GEMV
-- `kernels/forward.c` — C decode forward
-- `model.py` — model loader + C forward binding
-- `check_i2s.py` — correctness checks
+- `kernels/forward.c` — C decode forward + greedy generate
+- `model.py` — model loader + C bindings
+- `check_i2s.py` — I2S kernel correctness (real tensors)
+- `check_parity.py` — greedy token-ID regression
 - `generate.py` — greedy generation
 - `bench.py` — decode benchmark
+- `demo.py` — terminal demo
+- `assets/make_roofline.py` — measured roofline chart
+
+## Why
+
+1.58-bit models turn weights into `{-1,0,+1}`. That means the hot path can be adds/subs and byte unpacking, not float multiplies. This repo is the small, inspectable version of that idea: real GGUF, real weights, real decode, measured against the memory wall.
