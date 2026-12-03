@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <immintrin.h>
+#include <string.h>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -133,5 +134,35 @@ void i2s_gemv_f32_avx2(float *out, const uint8_t *w, const float *x,
         const uint8_t *rowp = w + (size_t)r * bytes_per_row;
         float dot = i2s_dot_avx2(rowp, scratch, cols, sum_x);
         out[r] = dot * out_scale;
+    }
+}
+
+/* F16 GEMV for LM head: out[rows] = W_f16[rows,cols] @ x_f32[cols] */
+void f16_gemv_f32_avx2(float *out, const uint16_t *w, const float *x,
+                       int rows, int cols){
+    #pragma omp parallel for schedule(static) if(rows>256)
+    for(int r=0;r<rows;r++){
+        const uint16_t *rowp = w + (size_t)r * cols;
+        __m256 acc = _mm256_setzero_ps();
+        int c=0;
+        for(; c+8<=cols; c+=8){
+            __m128i h = _mm_loadu_si128((const __m128i*)(rowp+c));
+            __m256 wf = _mm256_cvtph_ps(h);
+            __m256 xf = _mm256_loadu_ps(x+c);
+            acc = _mm256_fmadd_ps(wf, xf, acc);
+        }
+        float sum = hsum256_ps(acc);
+        for(; c<cols; c++){
+            /* scalar f16->f32 fallback */
+            uint16_t h=rowp[c];
+            uint32_t s=(h&0x8000)<<16, e=(h>>10)&0x1f, m=h&0x3ff;
+            uint32_t f;
+            if(e==0){ if(m==0) f=s; else { e=1; while(!(m&0x400)){m<<=1;e--;} m&=0x3ff; f=s|((e+127-15)<<23)|(m<<13);} }
+            else if(e==31) f=s|0x7f800000|(m<<13);
+            else f=s|((e+127-15)<<23)|(m<<13);
+            float wf; memcpy(&wf,&f,4);
+            sum += wf * x[c];
+        }
+        out[r]=sum;
     }
 }

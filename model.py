@@ -7,6 +7,21 @@ from gguf import GGUF, F32, F16, I2_S
 ROOT = os.path.dirname(__file__)
 LIB = os.path.join(ROOT, "kernels", "libi2s.so")
 
+class CLayer(ctypes.Structure):
+    _fields_=[('wq',ctypes.c_void_p),('wk',ctypes.c_void_p),('wv',ctypes.c_void_p),('wo',ctypes.c_void_p),
+              ('ffn_gate',ctypes.c_void_p),('ffn_up',ctypes.c_void_p),('ffn_down',ctypes.c_void_p),
+              ('attn_norm',ctypes.c_void_p),('attn_sub_norm',ctypes.c_void_p),
+              ('ffn_norm',ctypes.c_void_p),('ffn_sub_norm',ctypes.c_void_p)]
+class CBitNet(ctypes.Structure):
+    _fields_=[('dim',ctypes.c_int),('n_layers',ctypes.c_int),('n_heads',ctypes.c_int),('n_kv_heads',ctypes.c_int),
+              ('ffn_dim',ctypes.c_int),('head_dim',ctypes.c_int),('vocab',ctypes.c_int),
+              ('eps',ctypes.c_float),
+              ('tok_embd_f16',ctypes.c_void_p),('output_norm',ctypes.c_void_p),
+              ('layers',ctypes.POINTER(CLayer)),
+              ('cache_k',ctypes.c_void_p),('cache_v',ctypes.c_void_p),
+              ('cos',ctypes.c_void_p),('sin',ctypes.c_void_p),
+              ('max_seq',ctypes.c_int)]
+
 
 class I2SLinear:
     __slots__ = ("raw", "rows", "cols", "scale", "w_scale")
@@ -74,7 +89,14 @@ class BitNetModel:
         self.lib.i2s_gemv_avx2.restype = None
         self.lib.i2s_gemv_f32_avx2.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_void_p]
         self.lib.i2s_gemv_f32_avx2.restype = None
+        self.lib.f16_gemv_f32_avx2.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int]
+        self.lib.f16_gemv_f32_avx2.restype = None
+        self.lib.bitnet_forward.argtypes = [ctypes.POINTER(CBitNet),ctypes.c_int,ctypes.c_int,
+            ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,
+            ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]
+        self.lib.bitnet_forward.restype = None
         self._load()
+        self._setup_c()
 
     def _get_f32(self, name):
         t = self.g.tensors[name]
@@ -92,7 +114,10 @@ class BitNetModel:
 
     def _load(self):
         g = self.g
-        self.tok_embd = self._get_f32('token_embd.weight').reshape(self.vocab, self.dim)
+        t = self.g.tensors['token_embd.weight']
+        raw = bytes(self.g.tensor_bytes('token_embd.weight'))
+        self.tok_embd_f16 = np.frombuffer(raw, dtype=np.float16).reshape(self.vocab, self.dim).copy()
+        self._logits = np.zeros(self.vocab, dtype=np.float32)
         self.output_norm = self._get_f32('output_norm.weight')
         self.layers = []
         for i in range(self.n_layers):
@@ -124,40 +149,51 @@ class BitNetModel:
         self._ffn_down = np.zeros(self.dim, dtype=np.float32)
         self._scratch = np.zeros(max(self.dim, self.ffn_dim), dtype=np.int8)
 
+    def _setup_c(self):
+        self._c_layers = (CLayer*self.n_layers)()
+        self._keep = []  # prevent GC
+        for i,L in enumerate(self.layers):
+            cl=self._c_layers[i]
+            for wn in ['wq','wk','wv','wo','ffn_gate','ffn_up','ffn_down']:
+                setattr(cl,wn,ctypes.cast(L[wn].raw, ctypes.c_void_p))
+            for name,attr in [('attn_norm','attn_norm'),('attn_sub_norm','attn_sub_norm'),('ffn_norm','ffn_norm'),('ffn_sub_norm','ffn_sub_norm')]:
+                a = np.ascontiguousarray(L[name],dtype=np.float32)
+                L['_c_'+name]=a
+                setattr(cl,name,a.ctypes.data_as(ctypes.c_void_p))
+        max_seq=4096
+        kv_dim=self.n_kv_heads*self.head_dim
+        self._ck = np.zeros((self.n_layers,max_seq,kv_dim),dtype=np.float32)
+        self._cv = np.zeros((self.n_layers,max_seq,kv_dim),dtype=np.float32)
+        self._cos_c = np.ascontiguousarray(self.cos,dtype=np.float32)
+        self._sin_c = np.ascontiguousarray(self.sin,dtype=np.float32)
+        self._out_norm_c = np.ascontiguousarray(self.output_norm,dtype=np.float32)
+        self._c = CBitNet()
+        self._c.dim=self.dim; self._c.n_layers=self.n_layers; self._c.n_heads=self.n_heads
+        self._c.n_kv_heads=self.n_kv_heads; self._c.ffn_dim=self.ffn_dim; self._c.head_dim=self.head_dim
+        self._c.vocab=self.vocab; self._c.eps=float(self.eps)
+        self._c.tok_embd_f16=self.tok_embd_f16.ctypes.data_as(ctypes.c_void_p)
+        self._c.output_norm=self._out_norm_c.ctypes.data_as(ctypes.c_void_p)
+        self._c.layers=ctypes.cast(self._c_layers, ctypes.POINTER(CLayer))
+        self._c.cache_k=self._ck.ctypes.data_as(ctypes.c_void_p)
+        self._c.cache_v=self._cv.ctypes.data_as(ctypes.c_void_p)
+        self._c.cos=self._cos_c.ctypes.data_as(ctypes.c_void_p)
+        self._c.sin=self._sin_c.ctypes.data_as(ctypes.c_void_p)
+        self._c.max_seq=max_seq
+        # work buffers
+        self._xn=np.zeros(self.dim,dtype=np.float32)
+        self._tmp_attn=np.zeros(self.n_heads*self.head_dim,dtype=np.float32)
+
     def forward(self, tok: int, pos: int) -> np.ndarray:
-        x = self.tok_embd[tok].copy()
-        hd = self.head_dim
-        q, k, v = self._q, self._k, self._v
-        attn_out, ffn_gate, ffn_up, ffn_down = self._attn_out, self._ffn_gate, self._ffn_up, self._ffn_down
-        group = self.n_heads // self.n_kv_heads
-        scale = 1.0 / math.sqrt(hd)
-        for i, L in enumerate(self.layers):
-            xn = rms_norm(x, L['attn_norm'], self.eps)
-            L['wq'].matvec(self.lib, xn, q, self._scratch)
-            L['wk'].matvec(self.lib, xn, k, self._scratch)
-            L['wv'].matvec(self.lib, xn, v, self._scratch)
-            qr = apply_rope(q, self.cos, self.sin, pos, self.n_heads, hd).reshape(self.n_heads, hd)
-            kr = apply_rope(k, self.cos, self.sin, pos, self.n_kv_heads, hd)
-            self.cache_k[i][pos] = kr
-            self.cache_v[i][pos] = v
-            kh = self.cache_k[i][:pos+1].reshape(pos+1, self.n_kv_heads, hd)
-            vh = self.cache_v[i][:pos+1].reshape(pos+1, self.n_kv_heads, hd)
-            # GQA: expand kv heads to q heads via repeat
-            kh_e = np.repeat(kh, group, axis=1)  # [pos+1, n_heads, hd]
-            vh_e = np.repeat(vh, group, axis=1)
-            scores = np.einsum('phd,hd->ph', kh_e, qr) * scale  # [pos+1, n_heads]
-            scores = scores - scores.max(axis=0, keepdims=True)
-            wts = np.exp(scores); wts /= wts.sum(axis=0, keepdims=True)
-            attn = np.einsum('ph,phd->hd', wts, vh_e).reshape(-1)
-            attn = rms_norm(attn, L['attn_sub_norm'], self.eps)
-            L['wo'].matvec(self.lib, attn, attn_out, self._scratch)
-            x = x + attn_out
-            xn = rms_norm(x, L['ffn_norm'], self.eps)
-            L['ffn_gate'].matvec(self.lib, xn, ffn_gate, self._scratch)
-            L['ffn_up'].matvec(self.lib, xn, ffn_up, self._scratch)
-            h = relu2(ffn_gate) * ffn_up
-            h = rms_norm(h, L['ffn_sub_norm'], self.eps)
-            L['ffn_down'].matvec(self.lib, h, ffn_down, self._scratch)
-            x = x + ffn_down
-        x = rms_norm(x, self.output_norm, self.eps)
-        return self.tok_embd @ x
+        self.lib.bitnet_forward(ctypes.byref(self._c), tok, pos,
+            self._attn_out.ctypes.data_as(ctypes.c_void_p),  # x / residual - reuse? no, need separate
+            self._xn.ctypes.data_as(ctypes.c_void_p),
+            self._q.ctypes.data_as(ctypes.c_void_p),
+            self._k.ctypes.data_as(ctypes.c_void_p),
+            self._v.ctypes.data_as(ctypes.c_void_p),
+            self._tmp_attn.ctypes.data_as(ctypes.c_void_p),  # attn_out buffer
+            self._ffn_gate.ctypes.data_as(ctypes.c_void_p),
+            self._ffn_up.ctypes.data_as(ctypes.c_void_p),
+            self._ffn_down.ctypes.data_as(ctypes.c_void_p),
+            self._logits.ctypes.data_as(ctypes.c_void_p),
+            self._scratch.ctypes.data_as(ctypes.c_void_p))
+        return self._logits
