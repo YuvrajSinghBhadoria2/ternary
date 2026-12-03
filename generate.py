@@ -21,20 +21,10 @@ def main():
     else:
         ids = tok.encode(prompt, add_special_tokens=True)
     print(f'prompt: {prompt!r}  ({len(ids)} tokens)', flush=True)
-    t0=time.time(); logits=None
-    for pos,tid in enumerate(ids):
-        logits=m.forward(tid,pos)
-    prefill=time.time()-t0
-    gen=[]; pos=len(ids); t1=time.time()
-    for _ in range(args.n):
-        nxt=int(np.argmax(logits))
-        if nxt==m.eos: break
-        gen.append(nxt)
-        print(tok.decode([nxt]), end='', flush=True)
-        logits=m.forward(nxt,pos); pos+=1
-    dec=time.time()-t1
-    print()
-    print(f'prefill {len(ids)} tok in {prefill:.2f}s = {len(ids)/prefill:.2f} tok/s')
-    if gen: print(f'decode {len(gen)} tok in {dec:.2f}s = {len(gen)/dec:.2f} tok/s')
+    t0=time.time()
+    gen = m.generate_greedy(ids, args.n, m.eos)
+    dt=time.time()-t0
+    print(tok.decode(gen))
+    print(f'{len(gen)} tokens in {dt:.2f}s = {len(gen)/dt:.2f} tok/s (incl prefill {len(ids)} tok)')
 
 if __name__=='__main__': main()

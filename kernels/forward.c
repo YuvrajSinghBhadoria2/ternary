@@ -96,9 +96,9 @@ void bitnet_forward(BitNet *m, int tok, int pos,
             float maxs=-1e30f;
             for(int t=0;t<=pos;t++){
                 const float *kt=m->cache_k+((size_t)il*m->max_seq+t)*kv_dim+kvh*hd;
-                float dot=0.0f;
-                for(int d=0;d<hd;d++) dot+=qh[d]*kt[d];
-                dot*=attn_scale;
+                __m256 acc=_mm256_setzero_ps();
+                for(int d=0;d<hd;d+=8) acc=_mm256_fmadd_ps(_mm256_loadu_ps(qh+d),_mm256_loadu_ps(kt+d),acc);
+                float dot=hsum_ps(acc)*attn_scale;
                 scores[t]=dot;
                 if(dot>maxs) maxs=dot;
             }
@@ -107,9 +107,9 @@ void bitnet_forward(BitNet *m, int tok, int pos,
             float inv_sum=1.0f/sum;
             float *ao=attn_tmp+h*hd;
             for(int t=0;t<=pos;t++){
-                float w=scores[t]*inv_sum;
+                __m256 wv=_mm256_set1_ps(scores[t]*inv_sum);
                 const float *vt=m->cache_v+((size_t)il*m->max_seq+t)*kv_dim+kvh*hd;
-                for(int d=0;d<hd;d++) ao[d]+=w*vt[d];
+                for(int d=0;d<hd;d+=8) _mm256_storeu_ps(ao+d,_mm256_fmadd_ps(wv,_mm256_loadu_ps(vt+d),_mm256_loadu_ps(ao+d)));
             }
         }
         rmsnorm(attn_tmp,attn_tmp,L->attn_sub_norm,dim,m->eps);
@@ -128,4 +128,25 @@ void bitnet_forward(BitNet *m, int tok, int pos,
 
     rmsnorm(xn,x,m->output_norm,dim,m->eps);
     f16_gemv_f32_avx2(logits,m->tok_embd_f16,xn,m->vocab,dim);
+}
+
+int bitnet_generate_greedy(BitNet *m, const int *prompt, int n_prompt, int *out, int max_new, int eos_id,
+                           float *x, float *xn, float *q, float *k, float *v,
+                           float *attn_out, float *ffn_gate, float *ffn_up, float *ffn_down,
+                           float *logits, int8_t *scratch){
+    int pos=0;
+    for(int i=0;i<n_prompt;i++){
+        bitnet_forward(m,prompt[i],pos,x,xn,q,k,v,attn_out,ffn_gate,ffn_up,ffn_down,logits,scratch);
+        pos++;
+    }
+    int n=0;
+    for(int i=0;i<max_new;i++){
+        int best=0; float bv=logits[0];
+        for(int j=1;j<m->vocab;j++){ if(logits[j]>bv){bv=logits[j];best=j;} }
+        if(best==eos_id) break;
+        out[n++]=best;
+        bitnet_forward(m,best,pos,x,xn,q,k,v,attn_out,ffn_gate,ffn_up,ffn_down,logits,scratch);
+        pos++;
+    }
+    return n;
 }

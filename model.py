@@ -84,6 +84,7 @@ class BitNetModel:
         self.vocab = int(kv['bitnet-b1.58.vocab_size'])
         self.bos = int(kv.get('tokenizer.ggml.bos_token_id', 128000))
         self.eos = int(kv.get('tokenizer.ggml.eos_token_id', 128001))
+        os.environ.setdefault('OMP_NUM_THREADS', str(os.cpu_count() and min(6, os.cpu_count()) or 6))
         self.lib = ctypes.CDLL(LIB)
         self.lib.i2s_gemv_avx2.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int]
         self.lib.i2s_gemv_avx2.restype = None
@@ -95,6 +96,11 @@ class BitNetModel:
             ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,
             ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]
         self.lib.bitnet_forward.restype = None
+        self.lib.bitnet_generate_greedy.argtypes = [ctypes.POINTER(CBitNet),ctypes.POINTER(ctypes.c_int),ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),ctypes.c_int,ctypes.c_int,
+            ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,
+            ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]
+        self.lib.bitnet_generate_greedy.restype = ctypes.c_int
         self._load()
         self._setup_c()
 
@@ -185,15 +191,35 @@ class BitNetModel:
 
     def forward(self, tok: int, pos: int) -> np.ndarray:
         self.lib.bitnet_forward(ctypes.byref(self._c), tok, pos,
-            self._attn_out.ctypes.data_as(ctypes.c_void_p),  # x / residual - reuse? no, need separate
+            self._attn_out.ctypes.data_as(ctypes.c_void_p),  # x / residual
             self._xn.ctypes.data_as(ctypes.c_void_p),
             self._q.ctypes.data_as(ctypes.c_void_p),
             self._k.ctypes.data_as(ctypes.c_void_p),
             self._v.ctypes.data_as(ctypes.c_void_p),
-            self._tmp_attn.ctypes.data_as(ctypes.c_void_p),  # attn_out buffer
+            self._tmp_attn.ctypes.data_as(ctypes.c_void_p),
             self._ffn_gate.ctypes.data_as(ctypes.c_void_p),
             self._ffn_up.ctypes.data_as(ctypes.c_void_p),
             self._ffn_down.ctypes.data_as(ctypes.c_void_p),
             self._logits.ctypes.data_as(ctypes.c_void_p),
             self._scratch.ctypes.data_as(ctypes.c_void_p))
         return self._logits
+
+    def generate_greedy(self, prompt_ids, max_new, eos_id=None):
+        if eos_id is None: eos_id = self.eos
+        prompt = np.ascontiguousarray(prompt_ids, dtype=np.int32)
+        out = np.zeros(max_new, dtype=np.int32)
+        n = self.lib.bitnet_generate_greedy(ctypes.byref(self._c),
+            prompt.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), len(prompt),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), max_new, int(eos_id),
+            self._attn_out.ctypes.data_as(ctypes.c_void_p),
+            self._xn.ctypes.data_as(ctypes.c_void_p),
+            self._q.ctypes.data_as(ctypes.c_void_p),
+            self._k.ctypes.data_as(ctypes.c_void_p),
+            self._v.ctypes.data_as(ctypes.c_void_p),
+            self._tmp_attn.ctypes.data_as(ctypes.c_void_p),
+            self._ffn_gate.ctypes.data_as(ctypes.c_void_p),
+            self._ffn_up.ctypes.data_as(ctypes.c_void_p),
+            self._ffn_down.ctypes.data_as(ctypes.c_void_p),
+            self._logits.ctypes.data_as(ctypes.c_void_p),
+            self._scratch.ctypes.data_as(ctypes.c_void_p))
+        return out[:n].tolist()

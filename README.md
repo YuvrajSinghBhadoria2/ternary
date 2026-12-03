@@ -37,13 +37,13 @@ clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -Xpreprocessor -fopenmp -lomp -o ker
 |---|---:|
 | model | BitNet b1.58 2B I2_S |
 | I2_S weight bytes | 0.521 GB |
-| decode | 12.10 tok/s (32 tok, greedy, OpenMP) |
-| effective I2S BW | ~6.31 GB/s |
+| decode | 13.6 tok/s (32 tok, greedy, OMP=6) |
+| effective I2S BW | ~7.1 GB/s |
 | kernel check | corr 1.000000 on real tensors |
 
 Honest note: LM head is F16 128256×2560 (~0.66 GB read/token). Total read/token
 is well above I2S-only; effective total BW is higher than the I2S-only figure.
-Total read/token incl. F16 LM head is ~1.18 GB; ~14.3 GB/s total effective. No bitnet.cpp 32/32 parity run yet in this environment (disk constrained).
+Total read/token incl. F16 LM head is ~1.18 GB; ~16.0 GB/s total effective (near 18-21 GB/s DRAM ceiling). No bitnet.cpp 32/32 parity run yet in this environment (disk constrained).
 
 ## Files
 
