@@ -25,7 +25,7 @@ Not included; download separately into `ternary/models/`.
 ## Quick check
 
 ```bash
-clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -o kernels/libi2s.so kernels/i2s_gemv.c kernels/forward.c
+clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -Xpreprocessor -fopenmp -lomp -o kernels/libi2s.so kernels/i2s_gemv.c kernels/forward.c
 /usr/local/bin/python3 check_i2s.py
 /usr/local/bin/python3 generate.py --model models/bitnet-b1.58-2B-4T-i2_s.gguf --prompt "The capital of France is" --n 16
 /usr/local/bin/python3 bench.py --model models/bitnet-b1.58-2B-4T-i2_s.gguf --n 32
@@ -37,13 +37,13 @@ clang -O3 -mavx2 -mfma -mf16c -fPIC -shared -o kernels/libi2s.so kernels/i2s_gem
 |---|---:|
 | model | BitNet b1.58 2B I2_S |
 | I2_S weight bytes | 0.521 GB |
-| decode | 6.27 tok/s (32 tok, greedy) |
-| effective I2S BW | ~3.26 GB/s |
+| decode | 12.10 tok/s (32 tok, greedy, OpenMP) |
+| effective I2S BW | ~6.31 GB/s |
 | kernel check | corr 1.000000 on real tensors |
 
 Honest note: LM head is F16 128256×2560 (~0.66 GB read/token). Total read/token
 is well above I2S-only; effective total BW is higher than the I2S-only figure.
-No bitnet.cpp 32/32 parity run yet in this environment (disk constrained).
+Total read/token incl. F16 LM head is ~1.18 GB; ~14.3 GB/s total effective. No bitnet.cpp 32/32 parity run yet in this environment (disk constrained).
 
 ## Files
 

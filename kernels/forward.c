@@ -1,6 +1,5 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 #include <immintrin.h>
@@ -71,8 +70,9 @@ void bitnet_forward(BitNet *m, int tok, int pos,
         memcpy(&x[i],&fv,4);
     }
 
-    float *scores = (float*)malloc((size_t)(pos+1)*sizeof(float));
-    float *attn_tmp = (float*)malloc((size_t)m->n_heads*hd*sizeof(float));
+    float scores[4096];
+    float attn_tmp_local[8192]; /* enough for n_heads*hd */
+    float *attn_tmp = attn_tmp_local;
 
     for(int il=0;il<m->n_layers;il++){
         BitNetLayer *L=&m->layers[il];
@@ -128,6 +128,4 @@ void bitnet_forward(BitNet *m, int tok, int pos,
 
     rmsnorm(xn,x,m->output_norm,dim,m->eps);
     f16_gemv_f32_avx2(logits,m->tok_embd_f16,xn,m->vocab,dim);
-    free(scores);
-    free(attn_tmp);
 }
