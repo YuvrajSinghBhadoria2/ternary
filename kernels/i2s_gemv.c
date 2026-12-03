@@ -95,3 +95,43 @@ void i2s_gemv_avx2(float *out, const uint8_t *w, const int8_t *x,
         out[r] = dot * w_scale;
     }
 }
+
+/* Quantize f32 -> int8 absmax, return sum of quantized values. */
+static inline int quantize_absmax_i8(const float *x, int8_t *q, int n){
+    float amax = 0.0f;
+    for(int i=0;i<n;i++){ float a = x[i]<0?-x[i]:x[i]; if(a>amax) amax=a; }
+    float inv = amax < 1e-6f ? 0.0f : 127.0f / amax;
+    int sum = 0;
+    for(int i=0;i<n;i++){
+        int v = (int)(x[i]*inv + (x[i]>=0?0.5f:-0.5f));
+        if(v>127) v=127; if(v<-127) v=-127;
+        q[i]=(int8_t)v; sum+=v;
+    }
+    /* store inv in q? no, caller needs amax/127 scale. Use a global? No. */
+    /* We return sum; caller can recompute scale cheaply, or we take amax out. */
+    return sum;
+}
+
+/* GEMV taking f32 activations: quantizes to i8 internally. */
+void i2s_gemv_f32_avx2(float *out, const uint8_t *w, const float *x,
+                       int rows, int cols, int8_t *scratch){
+    float amax = 0.0f;
+    for(int i=0;i<cols;i++){ float a=x[i]<0?-x[i]:x[i]; if(a>amax) amax=a; }
+    if(amax < 1e-6f){ for(int r=0;r<rows;r++) out[r]=0.0f; return; }
+    float inv = 127.0f / amax;
+    int sum_x = 0;
+    for(int i=0;i<cols;i++){
+        int v = (int)(x[i]*inv + (x[i]>=0?0.5f:-0.5f));
+        if(v>127) v=127; if(v<-127) v=-127;
+        scratch[i]=(int8_t)v; sum_x+=v;
+    }
+    int bytes_per_row = cols / 4;
+    float w_scale = *(const float*)(w + (size_t)rows * bytes_per_row);
+    float out_scale = (amax / 127.0f) * w_scale;
+    #pragma omp parallel for schedule(static) if(rows>64)
+    for(int r=0;r<rows;r++){
+        const uint8_t *rowp = w + (size_t)r * bytes_per_row;
+        float dot = i2s_dot_avx2(rowp, scratch, cols, sum_x);
+        out[r] = dot * out_scale;
+    }
+}

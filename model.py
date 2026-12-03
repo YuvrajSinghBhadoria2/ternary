@@ -16,22 +16,12 @@ class I2SLinear:
         self.raw = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
         self.w_scale = struct.unpack_from("<f", raw, self.rows * self.cols // 4)[0]
 
-    def matvec(self, lib, x_f32: np.ndarray, out: np.ndarray):
-        # absmax int8 quantization of activations
-        amax = float(np.max(np.abs(x_f32)))
-        if amax < 1e-6:
-            out.fill(0); return
-        scale = 127.0 / amax
-        x_i8 = np.clip(np.rint(x_f32 * scale), -127, 127).astype(np.int8)
-        sum_x = int(x_i8.astype(np.int32).sum())
-        lib.i2s_gemv_avx2(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-                          self.raw,
-                          x_i8.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
-                          self.rows, self.cols, sum_x)
-        # out currently = dot(code-1, x_i8) * w_scale  (from kernel)
-        # true = dot((code-1)*w_scale, x_f32_q * act_scale) = out_raw * w_scale * act_scale
-        # kernel already multiplied by w_scale; we need to divide by act quant scale
-        out *= (amax / 127.0)
+    def matvec(self, lib, x_f32: np.ndarray, out: np.ndarray, scratch: np.ndarray):
+        lib.i2s_gemv_f32_avx2(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                              self.raw,
+                              x_f32.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                              self.rows, self.cols,
+                              scratch.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)))
 
 
 def rms_norm(x: np.ndarray, w: np.ndarray, eps: float) -> np.ndarray:
@@ -82,6 +72,8 @@ class BitNetModel:
         self.lib = ctypes.CDLL(LIB)
         self.lib.i2s_gemv_avx2.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int]
         self.lib.i2s_gemv_avx2.restype = None
+        self.lib.i2s_gemv_f32_avx2.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_void_p]
+        self.lib.i2s_gemv_f32_avx2.restype = None
         self._load()
 
     def _get_f32(self, name):
@@ -130,9 +122,10 @@ class BitNetModel:
         self._ffn_gate = np.zeros(self.ffn_dim, dtype=np.float32)
         self._ffn_up = np.zeros(self.ffn_dim, dtype=np.float32)
         self._ffn_down = np.zeros(self.dim, dtype=np.float32)
+        self._scratch = np.zeros(max(self.dim, self.ffn_dim), dtype=np.int8)
 
     def forward(self, tok: int, pos: int) -> np.ndarray:
-        x = self.tok_embd[tok].astype(np.float32).copy()
+        x = self.tok_embd[tok].copy()
         hd = self.head_dim
         q, k, v = self._q, self._k, self._v
         attn_out, ffn_gate, ffn_up, ffn_down = self._attn_out, self._ffn_gate, self._ffn_up, self._ffn_down
@@ -140,9 +133,9 @@ class BitNetModel:
         scale = 1.0 / math.sqrt(hd)
         for i, L in enumerate(self.layers):
             xn = rms_norm(x, L['attn_norm'], self.eps)
-            L['wq'].matvec(self.lib, xn, q)
-            L['wk'].matvec(self.lib, xn, k)
-            L['wv'].matvec(self.lib, xn, v)
+            L['wq'].matvec(self.lib, xn, q, self._scratch)
+            L['wk'].matvec(self.lib, xn, k, self._scratch)
+            L['wv'].matvec(self.lib, xn, v, self._scratch)
             qr = apply_rope(q, self.cos, self.sin, pos, self.n_heads, hd).reshape(self.n_heads, hd)
             kr = apply_rope(k, self.cos, self.sin, pos, self.n_kv_heads, hd)
             self.cache_k[i][pos] = kr
@@ -157,14 +150,14 @@ class BitNetModel:
             wts = np.exp(scores); wts /= wts.sum(axis=0, keepdims=True)
             attn = np.einsum('ph,phd->hd', wts, vh_e).reshape(-1)
             attn = rms_norm(attn, L['attn_sub_norm'], self.eps)
-            L['wo'].matvec(self.lib, attn, attn_out)
+            L['wo'].matvec(self.lib, attn, attn_out, self._scratch)
             x = x + attn_out
             xn = rms_norm(x, L['ffn_norm'], self.eps)
-            L['ffn_gate'].matvec(self.lib, xn, ffn_gate)
-            L['ffn_up'].matvec(self.lib, xn, ffn_up)
+            L['ffn_gate'].matvec(self.lib, xn, ffn_gate, self._scratch)
+            L['ffn_up'].matvec(self.lib, xn, ffn_up, self._scratch)
             h = relu2(ffn_gate) * ffn_up
             h = rms_norm(h, L['ffn_sub_norm'], self.eps)
-            L['ffn_down'].matvec(self.lib, h, ffn_down)
+            L['ffn_down'].matvec(self.lib, h, ffn_down, self._scratch)
             x = x + ffn_down
         x = rms_norm(x, self.output_norm, self.eps)
-        return (self.tok_embd.astype(np.float32) @ x)
+        return self.tok_embd @ x
