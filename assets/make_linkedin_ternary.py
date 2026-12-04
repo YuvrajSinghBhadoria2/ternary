@@ -1,7 +1,8 @@
+#!/usr/bin/env python3
+"""Slide 1 terminal render for ternary LinkedIn carousel (measured output)."""
 import matplotlib
-matplotlib.use('Agg')
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 
 lines = [
     ("dim",  "ternary — 1.58-bit BitNet inference, from scratch"),
@@ -16,8 +17,9 @@ lines = [
 ]
 fig, ax = plt.subplots(figsize=(13, 7.2), dpi=200)
 ax.set_facecolor("#0d1117")
-ax.set_xlim(0, 1); ax.set_ylim(0, 1)
-y = 0.95
+ax.set_xlim(0, 1)
+ax.set_ylim(0, 1)
+y = 0.93
 for txt, color in lines:
     weight = "bold" if color == "acc" else "normal"
     size = 24 if color == "acc" else 20
@@ -25,7 +27,7 @@ for txt, color in lines:
             fontfamily="monospace", fontweight=weight, va="center")
     y -= 0.11
 ax.axis("off")
-ax.set_xlim(0,1); ax.set_ylim(0,1)
-fig.tight_layout()
-fig.savefig("ternary/assets/ternary-demo.png", facecolor="#0d1117", bbox_inches="tight")
+ax.set_xlim(0, 1)
+ax.set_ylim(0, 1)
+fig.savefig("/Users/apple/open-discovery/ternary/assets/ternary-demo.png", facecolor="#0d1117")
 print("ok")
