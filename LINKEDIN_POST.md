@@ -18,7 +18,7 @@
 
 **Carousel:**
 1. **Slide 1 — `assets/ternary-demo.png`:** terminal output of `ternary/demo.py` ("The capital of France is" → "Paris. Paris...").
-2. **Slide 2 — `assets/roofline.png`:** measured roofline — 13.59 tok/s decode, 16.01 GB/s effective, ~84% of DRAM wall.
+2. **Slide 2 — `assets/research-comparison.png`:** research-paper-style measured comparison (from-scratch BitNet ternary decode 13.59 tok/s vs memory-wall ceiling; I2S-only vs total read vs DRAM ceiling) — generated with measured values only.
 
 **Honesty footer:** cross-implementation parity certified vs independent NumPy I2_S decoder; bitnet.cpp parity not yet run.
 
