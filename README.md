@@ -4,9 +4,7 @@ No PyTorch. No ggml. No BLAS. No GPU.
 A small, auditable BitNet b1.58 inference engine for **I2_S GGUF**: ternary weights `{-1, 0, +1}` packed as 2 bits, decoded in AVX2, run on a laptop CPU.
 
 > Measured on i7-9750H (6C, macOS, AVX2+F16C, OMP=6), model `microsoft/bitnet-b1.58-2B-4T-gguf` (I2_S, 1,187,801,280 B):  
-> **13.59 tok/s decode**, **1.178 GB/token total read**, **16.01 GB/s effective**, **~84% of 18–21 GB/s DRAM wall**.
-
-![roofline](assets/roofline.png)
+> **13.8 ± 0.6 tok/s decode** (mean ± s.d., 5 × 24-token windows), **1.178 GB/token total read**, **16.2 GB/s effective**, **~85% of the ~19 GB/s DRAM wall**.
 
 ## What this is
 
@@ -17,6 +15,24 @@ A small, auditable BitNet b1.58 inference engine for **I2_S GGUF**: ternary weig
 - **BitNet b1.58 2B forward in C**: RMSNorm, RoPE (θ=500k), GQA 20/5, ReLU² FFN (`relu2(gate)*up`, `ffn_sub_norm`, `down`), attn/ffn sub-norms, tied embeddings.
 - **Greedy generation** with C argmax loop.
 
+## Figures
+
+![Thread scaling](assets/fig1_thread_scaling.png)
+
+*Figure 1.* Decode scaling with OpenMP threads on an i7-9750H (6 cores). **(a)** Throughput (mean ± s.d. over five 24-token windows) rises from 6.2 tok/s at one thread and saturates near 13.8 tok/s beyond ~4 threads. **(b)** Effective bandwidth decomposed into I2_S weight reads alone and the full per-token footprint including the F16 LM head; the full-read curve approaches the measured 18–21 GB/s DRAM wall.
+
+![Decode latency](assets/fig2_decode_latency.png)
+
+*Figure 2.* Per-token decode latency over 64 greedy tokens (OMP=6). **(a)** Latency versus token index with an 8-token moving mean, the global mean, and a ±1 s.d. band; the single 134 ms sample is a scheduling outlier. **(b)** Latency distribution (mean 63.5 ms, median 62.1 ms); the decode path is stable and the spread is small.
+
+![Memory budget](assets/fig3_memory_budget.png)
+
+*Figure 3.* Memory traffic per decoded token. The packed I2_S weights account for 0.521 GB (44%) and the F16 LM head for 0.657 GB (56%), for a total of 1.178 GB read per token. Because the hot path is GEMV over 2-bit weights, decode performance is set by this traffic rather than by arithmetic.
+
+![Numerical parity](assets/fig4_parity.png)
+
+*Figure 4.* Numerical parity of the C + AVX2 ternary GEMV against the independent NumPy I2_S decoder, on a real `blk.5.ffn_gate` tensor (6,912 rows) driven by a real layer-0 activation. **(a)** Per-row outputs; the two implementations agree with $r = 1.000000000$. **(b)** Residual distribution ($\max|\Delta| = 4.8\times10^{-7}$, RMS $= 7.3\times10^{-8}$), i.e. float32 rounding only.
+
 ## Measured
 
 | metric | value |
@@ -24,18 +40,19 @@ A small, auditable BitNet b1.58 inference engine for **I2_S GGUF**: ternary weig
 | model | BitNet b1.58 2B I2_S (`ggml-model-i2_s.gguf`) |
 | machine | i7-9750H, 6C/12T, macOS, AVX2+F16C |
 | I2S weight bytes | 0.521 GB |
-| F16 LM head read | 0.656 GB/token |
+| F16 LM head read | 0.657 GB/token |
 | total read/token | 1.178 GB |
-| decode | 13.59 tok/s (32 tok, greedy, OMP=6) |
-| I2S-only effective BW | 7.08 GB/s |
-| total effective BW | 16.01 GB/s |
+| decode (5 × 24 tok, greedy, OMP=6) | 13.79 ± 0.62 tok/s |
+| I2S-only effective BW | 7.19 GB/s |
+| total effective BW | 16.24 GB/s |
 | DRAM ceiling (laptop) | ~18–21 GB/s |
+| fraction of DRAM wall | ~85% |
 
 ## Parity
 
 - `check_i2s.py`: kernel corr 1.000000 on real tensors.
 - `check_parity.py`: greedy token-ID regression vs fixed engine outputs (C engine; 72/72).
-- `check_ref_parity.py`: C+AVX2 engine vs **independent NumPy I2_S decoder** (vectorized NumPy decode, no C/AVX2 kernel) — greedy token-ID agreement.
+- `check_ref_parity.py`: C+AVX2 engine vs **independent NumPy I2_S decoder** (vectorized NumPy decode, no C/AVX2 kernel) — greedy token-ID agreement; per-row agreement is shown in Figure 4.
 
 Cross-implementation parity is now certified by the independent NumPy decoder: C+AVX2 engine and NumPy reference agree on greedy tokens for fixed prompts.
 
@@ -69,10 +86,11 @@ OMP_NUM_THREADS=6 /usr/local/bin/python3 bench.py --model models/bitnet-b1.58-2B
 - `model.py` — model loader + C bindings
 - `check_i2s.py` — I2S kernel correctness (real tensors)
 - `check_parity.py` — greedy token-ID regression
+- `check_ref_parity.py` — C+AVX2 vs independent NumPy I2_S decoder
 - `generate.py` — greedy generation
 - `bench.py` — decode benchmark
 - `demo.py` — terminal demo
-- `assets/make_roofline.py` — measured roofline chart
+- `assets/` — figures (PNG)
 
 ## Why
 
