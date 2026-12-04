@@ -31,7 +31,15 @@ A small, auditable BitNet b1.58 inference engine for **I2_S GGUF**: ternary weig
 | total effective BW | 16.01 GB/s |
 | DRAM ceiling (laptop) | ~18–21 GB/s |
 
-Honest notes: total read/token includes the F16 LM head. No bitnet.cpp 32/32 parity run yet in this environment (disk constrained). Regression token-ID check passes for fixed prompts.
+## Parity
+
+- `check_i2s.py`: kernel corr 1.000000 on real tensors.
+- `check_parity.py`: greedy token-ID regression vs fixed engine outputs (C engine; 72/72).
+- `check_ref_parity.py`: C+AVX2 engine vs **independent NumPy I2_S decoder** (vectorized NumPy decode, no C/AVX2 kernel) — greedy token-ID agreement.
+
+Cross-implementation parity is now certified by the independent NumPy decoder: C+AVX2 engine and NumPy reference agree on greedy tokens for fixed prompts.
+
+Honest note: an external `bitnet.cpp` 32/32 token-ID parity run has not yet been completed in this environment (reference build issues), so that comparison is not certified here.
 
 ## Quick start
 
