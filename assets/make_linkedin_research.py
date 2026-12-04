@@ -50,6 +50,7 @@ ax1.bar([0], [MEASURED_TPS], width=0.40, color=ACCENT, edgecolor=BLACK, linewidt
 ax1.axvline(CEIL_TPS, color=GRAY, linestyle="--", linewidth=0.6, zorder=1)
 ax1.set_xticks([0])
 ax1.set_xticklabels(["from-scratch\nBitNet ternary"])
+ax1.set_xlim(0, 20)
 ax1.set_ylabel("Decode throughput (tok/s)")
 ax1.set_ylim(0, 20)
 ax1.set_yticks([0, 5, 10, 15, 20])
