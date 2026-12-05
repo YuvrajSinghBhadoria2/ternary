@@ -92,6 +92,12 @@ OMP_NUM_THREADS=6 /usr/local/bin/python3 bench.py --model models/bitnet-b1.58-2B
 - `demo.py` — terminal demo
 - `assets/` — figures (PNG)
 
+## Evidence and limits (what to trust)
+
+- **Measured:** I2_S kernel correctness on real tensors (`check_i2s.py`), greedy token-ID regression (`check_parity.py`), C+AVX2 vs independent NumPy I2_S decoder (`check_ref_parity.py`), decode tok/s and effective GB/s (`bench.py`).
+- **Not claimed:** external bitnet.cpp 32/32 parity (not certified in this environment), bit-exact logits vs a reference runtime, GPU/server performance, or multi-sequence serving.
+- **Repro commands:** see Quick start. Figures are generated from measured runs on the stated machine.
+
 ## Why
 
 1.58-bit models turn weights into `{-1,0,+1}`. That means the hot path can be adds/subs and byte unpacking, not float multiplies. This repo is the small, inspectable version of that idea: real GGUF, real weights, real decode, measured against the memory wall.
